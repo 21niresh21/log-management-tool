@@ -120,4 +120,4 @@ Once you're comfortable with the basics, you can:
 - Set up automated log collection (future feature)
 - Implement log filtering (future feature)
 
-Enjoy using the Log Management Tool! 🚀
+Enjoy using FleetPilot! 🚀

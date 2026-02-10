@@ -145,7 +145,7 @@ class SSHService:
     def upload_file(ip_address: str, username: str, password: str, 
                    local_path: str, remote_path: str, 
                    port: int = 22) -> Tuple[bool, str]:
-        """Upload a file to remote device"""
+        """Upload a file to remote device, ensuring directory exists and overwriting existing files"""
         ssh = None
         sftp = None
         try:
@@ -153,17 +153,32 @@ class SSHService:
             ssh.set_missing_host_key_policy(paramiko.AutoAddPolicy())
             ssh.connect(hostname=ip_address, port=port, username=username, password=password, timeout=15)
             
+            # 1. Ensure filesystem is RW and remote directory exists
+            remote_dir = os.path.dirname(remote_path)
+            # We remount RW to ensure we can create directories and upload files
+            remount_cmd = "mount -o remount,rw /"
+            mkdir_cmd = f"mkdir -p \"{remote_dir}\"" if remote_dir and remote_dir != '/' else "true"
+            full_cmd = f"{remount_cmd} && {mkdir_cmd}"
+            
+            logger.info(f"Executing remote setup on {ip_address}: {full_cmd}")
+            stdin, stdout, stderr = ssh.exec_command(full_cmd)
+            stdout.channel.recv_exit_status() # Wait for completion
+            
             sftp = ssh.open_sftp()
             
-            # Ensure remote directory exists
-            remote_dir = os.path.dirname(remote_path)
-            ssh.exec_command(f"mkdir -p \"{remote_dir}\"")
-            
+            # 2. Check if file exists and remove it to ensure clean overwrite
+            try:
+                sftp.remove(remote_path)
+                logger.info(f"Existing file removed before upload: {remote_path}")
+            except IOError:
+                pass
+
+            # 3. Upload the file
             sftp.put(local_path, remote_path)
             logger.info(f"Uploaded {local_path} to {ip_address}:{remote_path}")
             return True, "Upload successful"
         except Exception as e:
-            logger.error(f"Upload error: {str(e)}")
+            logger.error(f"Upload error to {ip_address}: {str(e)}")
             return False, f"Upload error: {str(e)}"
         finally:
             if sftp: sftp.close()
@@ -223,17 +238,46 @@ class SSHService:
             ssh.set_missing_host_key_policy(paramiko.AutoAddPolicy())
             ssh.connect(hostname=ip_address, port=port, username=username, password=password, timeout=15)
             
+            # Use transport to check if it's still active later
+            transport = ssh.get_transport()
+            
+            logger.info(f"Executing remote command on {ip_address}: {command}")
             stdin, stdout, stderr = ssh.exec_command(command)
-            out = stdout.read().decode().strip()
-            err = stderr.read().decode().strip()
             
-            if err:
-                logger.warning(f"Command error: {err}")
-                return False, err if err else "Command execution failed"
+            # If the command is a reboot or shutdown, it's normal for the connection to drop
+            is_restart = any(c in command.lower() for c in ['reboot', 'shutdown', 'init 6', 'init 0'])
             
-            return True, out if out else "Command executed successfully"
+            try:
+                # Wait for command to finish and get exit status
+                exit_status = stdout.channel.recv_exit_status()
+                
+                out = stdout.read().decode().strip()
+                err = stderr.read().decode().strip()
+                
+                if exit_status != 0:
+                    # Special case for restart: if it's -1 or 255, it likely rebooted successfully
+                    if is_restart and exit_status in [-1, 255]:
+                        logger.info(f"Connection dropped during restart on {ip_address} (exit {exit_status}) - assuming success.")
+                        return True, "Restart command sent (connection closed as expected)"
+                        
+                    logger.warning(f"Command failed (exit {exit_status}): {err}")
+                    return False, err if err else f"Command failed with exit status {exit_status}"
+                
+                if err:
+                    logger.debug(f"Command had stderr output: {err}")
+                
+                return True, out if out else "Command executed successfully"
+            except Exception as e:
+                # If we lose connection during a restart command, that's actually success
+                if is_restart:
+                    logger.info(f"Connection lost during restart on {ip_address}: {str(e)}")
+                    return True, "Restart command sent successfully (connection severed)"
+                raise e
+                
         except Exception as e:
-            logger.error(f"Execution error: {str(e)}")
+            if ssh and not ssh.get_transport() and is_restart: # Extra check for restart
+                 return True, "Restart command sent successfully"
+            logger.error(f"Execution error on {ip_address}: {str(e)}")
             return False, f"Execution error: {str(e)}"
         finally:
             if ssh: ssh.close()

@@ -13,7 +13,7 @@ from database.db import init_db, get_base_path
 from api.routes import router
 
 # Create FastAPI app
-app = FastAPI(title="Log Management Tool API")
+app = FastAPI(title="Pilot")
 
 # CORS middleware (needed for development)
 app.add_middleware(
@@ -25,7 +25,7 @@ app.add_middleware(
 )
 
 # Include API routes
-app.include_router(router)
+app.include_router(router, prefix="/api")
 
 @app.on_event("startup")
 async def startup_event():
@@ -87,7 +87,7 @@ def main():
     
     # Create PyWebView window
     window = webview.create_window(
-        'Log Management Tool',
+        'Pilot',
         'http://127.0.0.1:33333',
         width=1280,
         height=850,
@@ -97,7 +97,7 @@ def main():
     )
     
     # Start the webview
-    webview.start(debug=True)  # Enable debug for desktop app dev
+    webview.start(debug=not getattr(sys, 'frozen', False))  # Disable debug in bundled mode
 
 if __name__ == '__main__':
     main()

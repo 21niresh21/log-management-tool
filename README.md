@@ -1,4 +1,4 @@
-# Log Management Tool
+# FleetPilot
 
 A desktop application for managing SSH devices and downloading log files.
 
@@ -122,7 +122,7 @@ Click the "Download Log" button to download the log file from the remote device.
 
 The SQLite database is stored at:
 - **Development**: `backend/database/devices.db`
-- **Production**: `~/.log-management-tool/devices.db`
+- **Production**: `~/.fleetpilot/devices.db`
 
 ### Schema
 

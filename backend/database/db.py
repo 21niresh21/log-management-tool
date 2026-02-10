@@ -6,25 +6,24 @@ from typing import List, Dict, Optional
 from datetime import datetime
 
 def get_base_path():
-    """Get the base path for the application"""
+    """Get the base path for the application (where the code/bundle lives)"""
     if getattr(sys, 'frozen', False):
         # In bundled mode, sys._MEIPASS is the temp folder
         return sys._MEIPASS
     # In development, the base path is the backend folder
     return os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
+def get_persistent_path():
+    """Get the persistent data path for the application (where data lives)"""
+    if getattr(sys, 'frozen', False):
+        # In bundled mode, use the directory where the executable is located
+        return os.path.dirname(sys.executable)
+    # In development, use the project root
+    return get_base_path()
+
 def get_db_path():
     """Get the database file path"""
-    if getattr(sys, 'frozen', False):
-        # In bundled mode, use user's app data directory
-        app_data = os.path.join(os.path.expanduser('~'), '.log-management-tool')
-        os.makedirs(app_data, exist_ok=True)
-        return os.path.join(app_data, 'devices.db')
-    else:
-        # In development, use local database folder
-        db_dir = os.path.join(get_base_path(), 'database')
-        os.makedirs(db_dir, exist_ok=True)
-        return os.path.join(db_dir, 'devices.db')
+    return os.path.join(get_persistent_path(), 'database', 'devices.db') if not getattr(sys, 'frozen', False) else os.path.join(get_persistent_path(), 'devices.db')
 
 DB_PATH = get_db_path()
 
@@ -48,10 +47,23 @@ def init_db():
             username TEXT NOT NULL,
             password TEXT NOT NULL,
             log_location TEXT NOT NULL,
+            filter_config TEXT,
+            smart_filter_enabled INTEGER DEFAULT 1,
             created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
             updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
         )
     ''')
+    
+    # Try to add filter_config if it doesn't exist (for existing DBs)
+    try:
+        cursor.execute("ALTER TABLE devices ADD COLUMN filter_config TEXT")
+    except:
+        pass
+    
+    try:
+        cursor.execute("ALTER TABLE devices ADD COLUMN smart_filter_enabled INTEGER DEFAULT 1")
+    except:
+        pass
     
     # Create settings table
     cursor.execute('''
@@ -61,7 +73,7 @@ def init_db():
             updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
         )
     ''')
-    
+
     conn.commit()
     conn.close()
 
@@ -105,7 +117,7 @@ def get_all_devices() -> List[Dict]:
     conn = get_connection()
     cursor = conn.cursor()
     cursor.execute('''
-        SELECT id, name, ip_address, username, password, log_location, 
+        SELECT id, name, ip_address, username, password, log_location, filter_config, smart_filter_enabled,
                created_at, updated_at 
         FROM devices 
         ORDER BY created_at DESC
@@ -119,7 +131,7 @@ def get_device_by_id(device_id: int) -> Optional[Dict]:
     conn = get_connection()
     cursor = conn.cursor()
     cursor.execute('''
-        SELECT id, name, ip_address, username, password, log_location, 
+        SELECT id, name, ip_address, username, password, log_location, filter_config, smart_filter_enabled,
                created_at, updated_at 
         FROM devices 
         WHERE id = ?
@@ -129,17 +141,17 @@ def get_device_by_id(device_id: int) -> Optional[Dict]:
     return dict(row) if row else None
 
 def create_device(name: str, ip_address: str, username: str, 
-                  password: str, log_location: str) -> Dict:
+                  password: str, log_location: str, filter_config: Optional[str] = None) -> Dict:
     """Create a new device"""
     conn = get_connection()
     cursor = conn.cursor()
     
     now = datetime.now().isoformat()
     cursor.execute('''
-        INSERT INTO devices (name, ip_address, username, password, log_location, 
+        INSERT INTO devices (name, ip_address, username, password, log_location, filter_config, smart_filter_enabled,
                            created_at, updated_at)
-        VALUES (?, ?, ?, ?, ?, ?, ?)
-    ''', (name, ip_address, username, password, log_location, now, now))
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+    ''', (name, ip_address, username, password, log_location, filter_config, 1, now, now))
     
     conn.commit()
     device_id = cursor.lastrowid
@@ -149,7 +161,9 @@ def create_device(name: str, ip_address: str, username: str,
 def update_device(device_id: int, name: Optional[str] = None, 
                   ip_address: Optional[str] = None, username: Optional[str] = None,
                   password: Optional[str] = None, 
-                  log_location: Optional[str] = None) -> Optional[Dict]:
+                  log_location: Optional[str] = None,
+                  filter_config: Optional[str] = None,
+                  smart_filter_enabled: Optional[int] = None) -> Optional[Dict]:
     """Update device"""
     conn = get_connection()
     cursor = conn.cursor()
@@ -183,6 +197,14 @@ def update_device(device_id: int, name: Optional[str] = None,
     if log_location is not None:
         updates.append('log_location = ?')
         params.append(log_location)
+
+    if filter_config is not None:
+        updates.append('filter_config = ?')
+        params.append(filter_config)
+
+    if smart_filter_enabled is not None:
+        updates.append('smart_filter_enabled = ?')
+        params.append(smart_filter_enabled)
     
     if updates:
         # Always update the updated_at timestamp
